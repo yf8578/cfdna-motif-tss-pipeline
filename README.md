@@ -90,7 +90,7 @@ cfdna-motif-batch -i samples.tsv -r /path/to/reference.fa -o motif_results
 每个样本生成：
 
 - `<sample>.motif.4mer.tsv`：256 个 motif 的 count 和 frequency
-- `<sample>.motif.summary.tsv`：有效 read 数和 MDS
+- `<sample>.motif.4mer.summary.tsv`：参数、参考文件、有效 read 数和 MDS
 
 脚本默认使用下文的推荐参数。常用覆盖方式：
 

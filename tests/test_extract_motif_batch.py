@@ -44,7 +44,7 @@ class ExtractMotifBatchTests(unittest.TestCase):
             )
 
             motif_path = workdir / "results" / "toy.motif.4mer.tsv"
-            summary_path = workdir / "results" / "toy.motif.summary.tsv"
+            summary_path = workdir / "results" / "toy.motif.4mer.summary.tsv"
             self.assertEqual(completed.returncode, 0, completed.stderr)
             self.assertTrue(motif_path.exists())
             self.assertTrue(summary_path.exists())
@@ -69,7 +69,7 @@ class ExtractMotifBatchTests(unittest.TestCase):
             output_dir = workdir / "results"
             output_dir.mkdir()
             motif_path = output_dir / "toy.motif.4mer.tsv"
-            summary_path = output_dir / "toy.motif.summary.tsv"
+            summary_path = output_dir / "toy.motif.4mer.summary.tsv"
             motif_path.write_text("stale\n", encoding="utf-8")
             summary_path.write_text("stale\n", encoding="utf-8")
 

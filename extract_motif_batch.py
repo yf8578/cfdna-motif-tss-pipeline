@@ -106,7 +106,7 @@ def _resolve_from(base_dir: Path, value: str) -> Path:
 
 def _sample_output_paths(sample: BatchSample, k: int) -> tuple[Path, Path]:
     motif_path = sample.output_dir / f"{sample.sample}.motif.{k}mer.tsv"
-    summary_path = sample.output_dir / f"{sample.sample}.motif.summary.tsv"
+    summary_path = sample.output_dir / f"{sample.sample}.motif.{k}mer.summary.tsv"
     return motif_path, summary_path
 
 

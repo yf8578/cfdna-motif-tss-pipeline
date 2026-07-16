@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+*.fxi
+.DS_Store
+
+# Local sample manifests can contain patient/sample identifiers and absolute paths.
+generated_*.tsv
+testbam*.tsv
+
+# Pipeline outputs.
+*.end_motif.*mer.tsv
+*.end_motif.*mer.freq.tsv
+*.end_motif.*mer.freq.tsv.meta.json
+*.tss.profile.tsv
+*.tss.scores.tsv
+*.tss.summary.tsv
+run_summary.tsv
+freq_manifest.tsv
+motif.merge.tsv

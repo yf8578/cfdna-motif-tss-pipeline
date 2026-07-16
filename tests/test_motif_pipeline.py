@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+import subprocess
+import sys
 from pathlib import Path
 
 import pysam
@@ -18,9 +20,46 @@ except ImportError:  # Standalone repository root
 
 
 TOY_BAM = Path(__file__).resolve().parent / "data" / "toy.bam"
+TOY_FASTA = Path(__file__).resolve().parent / "data" / "toy.fa"
+PIPELINE = Path(__file__).resolve().parents[1] / "end_motif_batch.py"
 
 
 class MotifPipelineTests(unittest.TestCase):
+    def test_single_bam_cli_computes_features_with_recommended_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(PIPELINE),
+                    "--bam",
+                    str(TOY_BAM),
+                    "--sample",
+                    "toy",
+                    "--group",
+                    "all",
+                    "--fasta",
+                    str(TOY_FASTA),
+                    "--outdir",
+                    tmpdir,
+                    "--workers",
+                    "1",
+                    "--reference-backend",
+                    "pysam",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            freq_path = Path(tmpdir) / "all" / "toy" / "toy.end_motif.4mer.freq.tsv"
+            freq_exists = freq_path.exists()
+            total_motifs = 0
+            if freq_exists:
+                for line in freq_path.read_text(encoding="utf-8").splitlines()[1:]:
+                    total_motifs += int(line.split("\t")[1])
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertTrue(freq_exists)
+        self.assertEqual(total_motifs, 3)
+
     def test_canonical_chromosomes_support_ucsc_and_ensembl_names(self) -> None:
         for chrom in ("chr1", "chr22", "chrX", "chrY", "chrM", "1", "22", "X", "Y", "MT"):
             with self.subTest(chrom=chrom):

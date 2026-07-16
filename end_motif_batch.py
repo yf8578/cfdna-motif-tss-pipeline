@@ -14,7 +14,6 @@ try:
     from .end_motif_utils import (
         canonical_kmers,
         count_end_motifs,
-        discover_bams,
         ReferenceAccessor,
         stream_end_motifs_to_tsv,
         write_frequency_table_from_counts,
@@ -24,7 +23,6 @@ except ImportError:  # Direct execution: python motif_pipeline/end_motif_batch.p
     from end_motif_utils import (
         canonical_kmers,
         count_end_motifs,
-        discover_bams,
         ReferenceAccessor,
         stream_end_motifs_to_tsv,
         write_frequency_table_from_counts,
@@ -34,19 +32,26 @@ except ImportError:  # Direct execution: python motif_pipeline/end_motif_batch.p
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Batch 5' end motif extraction for cfDNA / NIPT BAM files"
+        description="Single-end cfDNA/NIPT motif and TSS feature extraction",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     input_group = parser.add_mutually_exclusive_group(required=True)
     input_group.add_argument("--bam-list", help="TSV: group<TAB>sample<TAB>bam_path")
-    input_group.add_argument("--bam-root", help="Auto-discover BAMs under */*.bam")
+    input_group.add_argument("--bam", help="Single input BAM")
+    parser.add_argument("--sample", default=None, help="Sample name for --bam")
+    parser.add_argument("--group", default="all", help="Group name for --bam")
 
     parser.add_argument("--fasta", required=True, help="Reference FASTA")
     parser.add_argument("--outdir", required=True, help="Output directory")
-    parser.add_argument("--k", type=int, default=4, help="Motif length")
-    parser.add_argument("--min-mapq", type=int, default=0)
-    parser.add_argument("--max-nm", type=int, default=None)
-    parser.add_argument("--keep-duplicates", action="store_true")
-    parser.add_argument("--keep-noncanonical", action="store_true")
+    parser.add_argument("--k", type=int, default=4, help="5-prime motif length")
+    parser.add_argument("--min-mapq", type=int, default=20, help="Minimum mapping quality")
+    parser.add_argument("--max-nm", type=int, default=2, help="Maximum NM edit distance")
+    parser.add_argument(
+        "--keep-duplicates", action="store_true", help="Retain duplicate-marked reads"
+    )
+    parser.add_argument(
+        "--keep-noncanonical", action="store_true", help="Retain alt/random contigs"
+    )
     truncation_group = parser.add_mutually_exclusive_group()
     truncation_group.add_argument(
         "--ignore-truncation",
@@ -64,20 +69,33 @@ def parse_args() -> argparse.Namespace:
         "--reference-backend",
         choices=["auto", "pyfastx", "pysam"],
         default="auto",
+        help="Reference sequence access backend",
     )
-    parser.add_argument("--workers", default="auto")
-    parser.add_argument("--write-detail", action="store_true")
-    parser.add_argument("--skip-existing", action="store_true")
-    parser.add_argument("--sample-limit", type=int, default=None)
-    parser.add_argument("--merge-out", default=None)
+    parser.add_argument("--workers", default="auto", help="Worker count or auto")
+    parser.add_argument(
+        "--write-detail", action="store_true", help="Write one row per retained read"
+    )
+    parser.add_argument(
+        "--skip-existing", action="store_true", help="Reuse validated matching outputs"
+    )
+    parser.add_argument(
+        "--sample-limit", type=int, default=None, help="Stop after this many valid motifs"
+    )
+    parser.add_argument("--merge-out", default=None, help="Optional merged motif/MDS matrix")
     parser.add_argument(
         "--tss-bed",
         default=None,
         help="Optional BED3/BED6 or legacy BED7 TSS reference",
     )
-    parser.add_argument("--tss-window", type=int, default=1000)
-    parser.add_argument("--tss-mid-start", type=int, default=-150)
-    parser.add_argument("--tss-mid-end", type=int, default=50)
+    parser.add_argument(
+        "--tss-window", type=int, default=1000, help="Bases upstream/downstream of TSS"
+    )
+    parser.add_argument(
+        "--tss-mid-start", type=int, default=-250, help="TSS center start offset"
+    )
+    parser.add_argument(
+        "--tss-mid-end", type=int, default=250, help="TSS center end offset"
+    )
     return parser.parse_args()
 
 
@@ -129,7 +147,19 @@ def load_samples(args: argparse.Namespace) -> list[dict]:
                 group, sample, bam_path = parts[:3]
                 samples.append({"group": group, "sample": sample, "bam_path": bam_path})
         return samples
-    return discover_bams(args.bam_root)
+    bam_path = Path(args.bam)
+    sample = args.sample or bam_path.name
+    if not args.sample:
+        for suffix in (
+            ".sorted.rmdup.BQSR.bam",
+            ".sorted.rmdup.bam",
+            ".sorted.bam",
+            ".bam",
+        ):
+            if sample.endswith(suffix):
+                sample = sample[: -len(suffix)]
+                break
+    return [{"group": args.group, "sample": sample, "bam_path": str(bam_path)}]
 
 
 def sample_output_paths(outdir: str | Path, group: str, sample: str, k: int) -> tuple[Path, Path]:

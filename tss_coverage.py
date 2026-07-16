@@ -116,10 +116,10 @@ def compute_tss_coverage(
     bam_path: str | Path,
     sites: list[TssSite],
     window: int = 1000,
-    mid_start: int = -150,
-    mid_end: int = 50,
-    min_mapq: int = 15,
-    max_nm: int | None = 3,
+    mid_start: int = -250,
+    mid_end: int = 250,
+    min_mapq: int = 20,
+    max_nm: int | None = 2,
     keep_duplicates: bool = False,
     ignore_truncation: bool = False,
 ) -> TssCoverageResult:
@@ -207,8 +207,8 @@ def write_tss_outputs(
     result: TssCoverageResult,
     out_prefix: str | Path,
     window: int,
-    mid_start: int = -150,
-    mid_end: int = 50,
+    mid_start: int = -250,
+    mid_end: int = 250,
     group: str = "",
     sample: str = "",
 ) -> dict[str, Path]:
@@ -285,20 +285,25 @@ def write_tss_outputs(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Single-end read coverage around transcription start sites"
+        description="Single-end read coverage around transcription start sites",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--bam", required=True)
     parser.add_argument("--tss-bed", required=True, help="BED3/BED6 or legacy BED7")
     parser.add_argument("--out-prefix", required=True)
-    parser.add_argument("--group", default="")
-    parser.add_argument("--sample", default="")
-    parser.add_argument("--window", type=int, default=1000)
-    parser.add_argument("--mid-start", type=int, default=-150)
-    parser.add_argument("--mid-end", type=int, default=50)
-    parser.add_argument("--min-mapq", type=int, default=15)
-    parser.add_argument("--max-nm", type=int, default=3)
-    parser.add_argument("--keep-duplicates", action="store_true")
-    parser.add_argument("--ignore-truncation", action="store_true")
+    parser.add_argument("--group", default="", help="Optional group label")
+    parser.add_argument("--sample", default="", help="Optional sample label")
+    parser.add_argument("--window", type=int, default=1000, help="TSS flank length")
+    parser.add_argument("--mid-start", type=int, default=-250, help="Center start offset")
+    parser.add_argument("--mid-end", type=int, default=250, help="Center end offset")
+    parser.add_argument("--min-mapq", type=int, default=20, help="Minimum mapping quality")
+    parser.add_argument("--max-nm", type=int, default=2, help="Maximum NM edit distance")
+    parser.add_argument(
+        "--keep-duplicates", action="store_true", help="Retain duplicate-marked reads"
+    )
+    parser.add_argument(
+        "--ignore-truncation", action="store_true", help="Allow BAMs without EOF marker"
+    )
     return parser.parse_args()
 
 

@@ -101,20 +101,6 @@ class ReferenceAccessor:
             self._handle.close()
 
 
-def discover_bams(bam_root: str | Path) -> list[dict]:
-    bam_root = Path(bam_root)
-    rows = []
-    for bam_path in sorted(bam_root.glob("*/*.bam")):
-        rows.append(
-            {
-                "group": bam_path.parent.name,
-                "sample": bam_path.name.replace(".sorted.rmdup.BQSR.bam", ""),
-                "bam_path": str(bam_path),
-            }
-        )
-    return rows
-
-
 def validate_reference_compatibility(
     bam_file: pysam.AlignmentFile,
     reference: ReferenceAccessor,
@@ -197,8 +183,8 @@ def count_end_motifs(
     bam_path: str,
     fasta_path: str,
     k: int = 4,
-    min_mapq: int = 0,
-    max_nm: int | None = None,
+    min_mapq: int = 20,
+    max_nm: int | None = 2,
     keep_duplicates: bool = False,
     canonical_only: bool = True,
     ignore_truncation: bool = False,
@@ -280,8 +266,8 @@ def stream_end_motifs_to_tsv(
     motif_out_path: str | Path,
     freq_out_path: str | Path,
     k: int = 4,
-    min_mapq: int = 0,
-    max_nm: int | None = None,
+    min_mapq: int = 20,
+    max_nm: int | None = 2,
     keep_duplicates: bool = False,
     canonical_only: bool = True,
     ignore_truncation: bool = False,

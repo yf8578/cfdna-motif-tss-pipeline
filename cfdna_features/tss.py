@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pysam
 
-from .motif import read_passes_filters
+from .motif import is_canonical_chrom, read_passes_filters
 
 
 @contextmanager
@@ -98,6 +98,10 @@ def load_tss_bed(path: str | Path) -> list[TssSite]:
             elif len(fields) >= 4 and fields[3] in {"+", "-"}:
                 strand = fields[3]
                 name = fields[-1] or f"TSS_{line_number}"
+            elif len(fields) >= 6:
+                raise ValueError(
+                    f"Invalid TSS BED strand on line {line_number}: expected + or - in column 6"
+                )
             else:
                 name = fields[3] if len(fields) >= 4 and fields[3] else f"TSS_{line_number}"
                 strand = "+"
@@ -144,6 +148,7 @@ def compute_tss_coverage(
     min_mapq: int = 20,
     max_nm: int | None = 2,
     keep_duplicates: bool = False,
+    canonical_only: bool = True,
     ignore_truncation: bool = False,
 ) -> TssCoverageResult:
     """Aggregate observed single-end read-span coverage around oriented TSSs."""
@@ -151,6 +156,12 @@ def compute_tss_coverage(
         raise ValueError("window must be >= 0")
     if mid_start > mid_end or mid_start < -window or mid_end > window:
         raise ValueError("mid region must satisfy -window <= mid_start <= mid_end <= window")
+    if not 0 <= min_mapq <= 255:
+        raise ValueError("min_mapq must be between 0 and 255")
+    if max_nm is not None and max_nm < 0:
+        raise ValueError("max_nm must be >= 0 or None")
+    if any(site.strand not in {"+", "-"} for site in sites):
+        raise ValueError("TSS site strand must be + or -")
     width = window * 2 + 1
     total_diff = [0] * (width + 1)
     gene_mid_coverage: list[tuple[TssSite, int]] = []
@@ -169,6 +180,7 @@ def compute_tss_coverage(
             chrom_length = contig_lengths.get(resolved_chrom) if resolved_chrom else None
             if (
                 chrom_length is None
+                or (canonical_only and not is_canonical_chrom(resolved_chrom))
                 or site.tss0 - window < 0
                 or site.tss0 + window >= chrom_length
             ):
@@ -188,7 +200,7 @@ def compute_tss_coverage(
             site_diff = [0] * (width + 1)
             for read in bam_file.fetch(site.chrom, region_start, region_end):
                 if not read_passes_filters(
-                    read, min_mapq, max_nm, keep_duplicates, canonical_only=False
+                    read, min_mapq, max_nm, keep_duplicates, canonical_only
                 ):
                     continue
                 for block_start, block_end in read.get_blocks():
@@ -212,7 +224,7 @@ def compute_tss_coverage(
         passing_reads = 0
         for read in bam_file.fetch(until_eof=True):
             if read_passes_filters(
-                read, min_mapq, max_nm, keep_duplicates, canonical_only=False
+                read, min_mapq, max_nm, keep_duplicates, canonical_only
             ):
                 passing_reads += 1
 

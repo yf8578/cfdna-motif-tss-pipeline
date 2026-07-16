@@ -125,6 +125,7 @@ def analyze_sample(
             min_mapq=config.min_mapq,
             max_nm=config.max_nm,
             keep_duplicates=config.keep_duplicates,
+            canonical_only=config.canonical_only,
             ignore_truncation=config.ignore_truncation,
         )
     return SampleFeatures(motifs=motifs, tss=tss_result)

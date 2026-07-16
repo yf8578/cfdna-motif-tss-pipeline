@@ -4,7 +4,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from cfdna_features.tss import compute_tss_coverage, load_tss_bed, write_tss_outputs
+from cfdna_features.tss import (
+    TssSite,
+    compute_tss_coverage,
+    load_tss_bed,
+    write_tss_outputs,
+)
 
 
 TOY_BAM = Path(__file__).resolve().parent / "data" / "toy.bam"
@@ -20,6 +25,24 @@ class TssCoverageTests(unittest.TestCase):
             sites = load_tss_bed(bed_path)
 
         self.assertEqual((sites[0].tss0, sites[0].strand, sites[0].name), (10, "-", "GENE1"))
+
+    def test_invalid_bed6_strand_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bed_path = Path(tmpdir) / "invalid.bed"
+            bed_path.write_text("chr1\t10\t11\tGENE1\t0\t.\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "strand"):
+                load_tss_bed(bed_path)
+
+    def test_invalid_tss_filter_values_are_rejected(self) -> None:
+        sites = [TssSite("chr1", 10, "GENE1", "+")]
+        with self.assertRaisesRegex(ValueError, "min_mapq"):
+            compute_tss_coverage(
+                TOY_BAM, sites, window=5, mid_start=-1, mid_end=1, min_mapq=256
+            )
+        with self.assertRaisesRegex(ValueError, "max_nm"):
+            compute_tss_coverage(
+                TOY_BAM, sites, window=5, mid_start=-1, mid_end=1, max_nm=-1
+            )
 
     def test_single_end_alignment_spans_contribute_to_tss_coverage(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

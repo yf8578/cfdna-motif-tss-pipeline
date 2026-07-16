@@ -60,6 +60,44 @@ print(features.tss.mid_to_background_ratio)
 函数返回内存对象，不会自动创建输出目录或 manifest。调用者可直接转成 pandas、写入数据库，
 或在 notebook 中继续分析。
 
+## 批量 BAM 脚本
+
+`extract_motif_batch.py` 接受一个两列 TSV：第一列为样本名，第二列为 BAM 路径。
+可以带表头，也可以不带表头。
+
+```text
+sample	bam
+sample01	/path/to/sample01.bam
+sample02	/path/to/sample02.bam
+```
+
+如果 BAM 路径是相对路径，则相对于输入 TSV 所在目录解析。所有样本的结果统一写入
+`-o` 指定的目录：
+
+```bash
+python extract_motif_batch.py \
+  -i samples.tsv \
+  -r /path/to/reference.fa \
+  -o motif_results
+```
+
+每个样本生成：
+
+- `<sample>.motif.4mer.tsv`：256 个 motif 的 count 和 frequency
+- `<sample>.motif.summary.tsv`：有效 read 数和 MDS
+
+脚本默认使用下文的推荐参数。常用覆盖方式：
+
+```bash
+# 提高比对质量阈值
+python extract_motif_batch.py -i samples.tsv -r reference.fa -o results --min-mapq 30
+
+# BAM 没有 NM tag 时关闭 NM 过滤
+python extract_motif_batch.py -i samples.tsv -r reference.fa -o results --max-nm none
+```
+
+单个 BAM 失败不会阻止其他样本运行；只要存在失败样本，脚本最终退出码为 `1`。
+
 ## 推荐默认参数
 
 默认值集中在 `AnalysisConfig`，针对 35 bp 单端 NIPT 数据：

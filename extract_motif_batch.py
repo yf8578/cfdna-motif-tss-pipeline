@@ -14,6 +14,9 @@ from typing import Iterator, TextIO
 from cfdna_features import AnalysisConfig, SampleFeatures, analyze_sample
 
 
+DEFAULT_CONFIG = AnalysisConfig()
+
+
 @dataclass(frozen=True)
 class BatchSample:
     sample: str
@@ -101,9 +104,24 @@ def _resolve_from(base_dir: Path, value: str) -> Path:
     return path.resolve() if path.is_absolute() else (base_dir / path).resolve()
 
 
-def write_sample_outputs(sample: BatchSample, features: SampleFeatures, k: int) -> None:
+def _sample_output_paths(sample: BatchSample, k: int) -> tuple[Path, Path]:
     motif_path = sample.output_dir / f"{sample.sample}.motif.{k}mer.tsv"
     summary_path = sample.output_dir / f"{sample.sample}.motif.summary.tsv"
+    return motif_path, summary_path
+
+
+def _remove_sample_outputs(sample: BatchSample, k: int) -> None:
+    for path in _sample_output_paths(sample, k):
+        path.unlink(missing_ok=True)
+
+
+def write_sample_outputs(
+    sample: BatchSample,
+    features: SampleFeatures,
+    reference_fasta: Path,
+    config: AnalysisConfig,
+) -> None:
+    motif_path, summary_path = _sample_output_paths(sample, config.k)
 
     with _atomic_text_writer(motif_path) as handle:
         writer = csv.writer(handle, delimiter="\t")
@@ -122,7 +140,17 @@ def write_sample_outputs(sample: BatchSample, features: SampleFeatures, k: int) 
             [
                 ("sample", sample.sample),
                 ("bam", sample.bam_path),
-                ("k", k),
+                ("reference_fasta", reference_fasta),
+                ("k", config.k),
+                ("min_mapq", config.min_mapq),
+                ("max_nm", "none" if config.max_nm is None else config.max_nm),
+                ("keep_duplicates", config.keep_duplicates),
+                ("canonical_only", config.canonical_only),
+                ("reference_backend_requested", config.reference_backend),
+                (
+                    "reference_backend_used",
+                    features.motifs.stats["reference_backend"],
+                ),
                 ("valid_motif_reads", features.motifs.total),
                 ("mds", features.motifs.mds),
             ]
@@ -145,6 +173,7 @@ def run_batch(
     succeeded = 0
     failed = 0
     for sample in samples:
+        _remove_sample_outputs(sample, config.k)
         if not sample.bam_path.is_file():
             failed += 1
             print(f"[FAILED] {sample.sample}: BAM not found: {sample.bam_path}")
@@ -155,13 +184,14 @@ def run_batch(
                 reference_fasta,
                 config=config,
             )
-            write_sample_outputs(sample, features, config.k)
+            write_sample_outputs(sample, features, reference_fasta, config)
             succeeded += 1
             print(
                 f"[OK] {sample.sample}: {features.motifs.total} motif reads, "
                 f"MDS={features.motifs.mds:.6f}"
             )
         except Exception as exc:
+            _remove_sample_outputs(sample, config.k)
             failed += 1
             print(f"[FAILED] {sample.sample}: {exc}")
 
@@ -188,29 +218,44 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-i", "--input", required=True, help="Two-column sample TSV")
     parser.add_argument("-r", "--reference", required=True, help="Reference FASTA")
     parser.add_argument("-o", "--output", required=True, help="Output directory")
-    parser.add_argument("--k", type=int, default=4, help="Motif length (default: 4)")
-    parser.add_argument("--min-mapq", type=int, default=20, help="Minimum MAPQ (default: 20)")
+    parser.add_argument(
+        "--k",
+        type=int,
+        default=DEFAULT_CONFIG.k,
+        help=f"Motif length (default: {DEFAULT_CONFIG.k})",
+    )
+    parser.add_argument(
+        "--min-mapq",
+        type=int,
+        default=DEFAULT_CONFIG.min_mapq,
+        help=f"Minimum MAPQ (default: {DEFAULT_CONFIG.min_mapq})",
+    )
     parser.add_argument(
         "--max-nm",
         type=_parse_max_nm,
-        default=2,
-        help="Maximum NM tag value; use 'none' to disable (default: 2)",
+        default=DEFAULT_CONFIG.max_nm,
+        help=(
+            "Maximum NM tag value; use 'none' to disable "
+            f"(default: {DEFAULT_CONFIG.max_nm})"
+        ),
     )
     parser.add_argument(
         "--keep-duplicates",
         action="store_true",
+        default=DEFAULT_CONFIG.keep_duplicates,
         help="Include reads marked as PCR/optical duplicates",
     )
     parser.add_argument(
         "--all-contigs",
         action="store_true",
+        default=not DEFAULT_CONFIG.canonical_only,
         help="Include non-canonical/alternative contigs",
     )
     parser.add_argument(
         "--reference-backend",
         choices=["auto", "pysam", "pyfastx"],
-        default="auto",
-        help="FASTA reader backend (default: auto)",
+        default=DEFAULT_CONFIG.reference_backend,
+        help=f"FASTA reader backend (default: {DEFAULT_CONFIG.reference_backend})",
     )
     return parser
 

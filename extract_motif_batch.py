@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 import os
 import time
+import unicodedata
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -55,6 +57,51 @@ def _atomic_text_writer(path: Path) -> Iterator[TextIO]:
         temporary.unlink(missing_ok=True)
 
 
+@contextmanager
+def _output_directory_lock(output_dir: Path) -> Iterator[None]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = output_dir / ".cfdna_motif_batch.lock"
+    handle = lock_path.open("a+", encoding="utf-8")
+    locked = False
+    try:
+        handle.seek(0)
+        if not handle.read(1):
+            handle.write("\0")
+            handle.flush()
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise OSError(
+                f"Output directory is already locked by another batch: {output_dir}"
+            ) from exc
+        locked = True
+        handle.seek(0)
+        handle.truncate()
+        handle.write(f"pid\t{os.getpid()}\n")
+        handle.flush()
+        yield
+    finally:
+        if locked:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
 def load_batch_samples(
     input_path: str | Path, output_dir: str | Path
 ) -> list[BatchSample]:
@@ -93,9 +140,14 @@ def load_batch_samples(
     if not samples:
         raise ValueError(f"No samples found in {input_path}")
 
-    sample_names = [sample.sample for sample in samples]
-    if len(sample_names) != len(set(sample_names)):
-        raise ValueError("Input contains duplicate sample names")
+    output_identities = [
+        unicodedata.normalize("NFC", str(sample.output_dir / sample.sample)).casefold()
+        for sample in samples
+    ]
+    if len(output_identities) != len(set(output_identities)):
+        raise ValueError(
+            "Input contains duplicate or case-colliding sample output names"
+        )
     return samples
 
 
@@ -169,16 +221,34 @@ def _load_existing_features(
             rows = list(csv.reader(handle, delimiter="\t"))
         if not rows or rows[0] != ["metric", "value"]:
             return None
-        metadata = {row[0]: row[1] for row in rows[1:] if len(row) == 2}
+        if any(len(row) != 2 for row in rows[1:]):
+            return None
+        metric_names = [row[0] for row in rows[1:]]
+        if len(metric_names) != len(set(metric_names)):
+            return None
+        metadata = {row[0]: row[1] for row in rows[1:]}
         expected_metadata = _expected_metadata(sample, reference_fasta, config)
         if any(
             metadata.get(key) != value
             for key, value in expected_metadata.items()
         ):
             return None
+        required_result_metrics = {
+            "reference_backend_used",
+            "total_reads_seen",
+            "reads_passing_filters",
+            "valid_motif_reads",
+            "mds",
+            *(f"filtered_{reason}" for reason in FILTER_REASONS),
+        }
+        if not required_result_metrics.issubset(metadata):
+            return None
 
         with motif_path.open(newline="", encoding="utf-8") as handle:
-            motif_rows = list(csv.DictReader(handle, delimiter="\t"))
+            reader = csv.DictReader(handle, delimiter="\t")
+            if reader.fieldnames != ["motif", "count", "frequency"]:
+                return None
+            motif_rows = list(reader)
         expected_motifs = canonical_kmers(config.k)
         if [row.get("motif") for row in motif_rows] != expected_motifs:
             return None
@@ -186,6 +256,8 @@ def _load_existing_features(
         if any(count < 0 for count in counts):
             return None
         total = sum(counts)
+        if total < 1 or int(metadata["valid_motif_reads"]) != total:
+            return None
         frequencies = [float(row["frequency"]) for row in motif_rows]
         expected_frequencies = (
             [count / total for count in counts]
@@ -193,20 +265,44 @@ def _load_existing_features(
             else [0.0] * len(counts)
         )
         if any(
-            abs(observed - expected) > 1e-12
+            not math.isfinite(observed)
+            or observed < 0
+            or abs(observed - expected) > 1e-12
             for observed, expected in zip(frequencies, expected_frequencies)
         ):
             return None
         filter_counts = {
-            reason: int(metadata.get(f"filtered_{reason}", "0"))
+            reason: int(metadata[f"filtered_{reason}"])
             for reason in FILTER_REASONS
         }
+        if any(count < 0 for count in filter_counts.values()):
+            return None
+        total_reads_seen = int(metadata["total_reads_seen"])
+        reads_passing_filters = int(metadata["reads_passing_filters"])
+        motif_rejection_count = sum(
+            filter_counts[reason]
+            for reason in (
+                "invalid_coordinates",
+                "reference_boundary",
+                "ambiguous_motif",
+            )
+        )
+        if total_reads_seen != total + sum(filter_counts.values()):
+            return None
+        if reads_passing_filters != total + motif_rejection_count:
+            return None
+        if not metadata["reference_backend_used"]:
+            return None
+        motif_features = MotifFeatures(expected_motifs, counts, {})
+        recorded_mds = float(metadata["mds"])
+        if not math.isfinite(recorded_mds) or abs(recorded_mds - motif_features.mds) > 1e-12:
+            return None
         stats = {
             "bam_path": str(sample.bam_path),
             "fasta_path": str(reference_fasta),
             "k": config.k,
-            "total_reads_seen": int(metadata.get("total_reads_seen", total)),
-            "reads_passing_filters": int(metadata.get("reads_passing_filters", total)),
+            "total_reads_seen": total_reads_seen,
+            "reads_passing_filters": reads_passing_filters,
             "motif_records": total,
             "filter_counts": filter_counts,
             "reference_backend": metadata.get("reference_backend_used", "unknown"),
@@ -393,6 +489,25 @@ def run_batch(
         raise FileNotFoundError(f"Reference FASTA not found: {reference_fasta}")
 
     output_dir = Path(output_dir).expanduser().resolve()
+    with _output_directory_lock(output_dir):
+        return _run_batch_locked(
+            input_path,
+            reference_fasta,
+            output_dir,
+            config,
+            skip_existing,
+            workers,
+        )
+
+
+def _run_batch_locked(
+    input_path: str | Path,
+    reference_fasta: Path,
+    output_dir: Path,
+    config: AnalysisConfig,
+    skip_existing: bool,
+    workers: int,
+) -> tuple[int, int]:
     samples = load_batch_samples(input_path, output_dir)
     if workers == 1:
         executions = [

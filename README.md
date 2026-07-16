@@ -1,6 +1,11 @@
-# Motif Pipeline
+# Single-end cfDNA / NIPT Motif and TSS Pipeline
 
-可迁移的 cfDNA / NIPT `5' end motif` 批量提取工具包。
+> **适用范围：本 pipeline 面向单端测序（single-end, SE）NIPT/cfDNA 数据开发并完成验证。**
+>
+> 双端 BAM 可以被逐 read 读取，但当前代码**不会配对、去重 fragment 或重建完整片段**，
+> 因而双端结果仍是 read-level 统计，不能解释为 fragment-level motif 或 fragment coverage。
+
+可迁移的单端 cfDNA / NIPT `5' end motif` 与 TSS 覆盖度批量分析工具包。
 
 这套目录可以单独拷走使用。建议保留整目录，不只拷单个脚本。
 
@@ -18,6 +23,13 @@
 
 ## 分析对象
 
+| 输入与分析类型 | 支持情况 | 统计单位与说明 |
+|---|---|---|
+| 单端 BAM：5′ end motif | **正式支持，推荐** | 每条合格 read 贡献 1 个 motif |
+| 单端 BAM：TSS coverage | **正式支持，推荐** | 统计 read 的实际参考基因组比对跨度，不外推 fragment |
+| 双端 BAM：逐 read motif/coverage | 可运行，但未作为主要场景验证 | read1/read2 分别计数，不合并为 fragment |
+| 双端 BAM：fragment-level motif/coverage | **暂不支持** | 未根据配对关系重建 fragment，不应作 fragment-level 解释 |
+
 当前脚本提取的是：
 
 - 每条有效 read 的 `5' 端`
@@ -32,7 +44,9 @@
 
 对双端数据：
 
-- 每个 fragment 通常贡献 2 个 `5' end motif`
+- 当前实现会把 read1 和 read2 当作两条独立 read，因此一个完整配对通常产生 2 个 motif 记录
+- 不检查两个 mate 是否共同构成有效 fragment，也不输出 fragment-level motif
+- TSS coverage 同样只叠加两条 read 各自的比对区间，不填充两端之间的完整 fragment 区域
 
 ## 依赖
 

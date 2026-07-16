@@ -191,6 +191,14 @@ def count_end_motifs(
     limit: int | None = None,
     reference_backend: str = "auto",
 ) -> tuple[list[str], list[int], dict]:
+    if not 1 <= k <= 8:
+        raise ValueError("k must be between 1 and 8")
+    if not 0 <= min_mapq <= 255:
+        raise ValueError("min_mapq must be between 0 and 255")
+    if max_nm is not None and max_nm < 0:
+        raise ValueError("max_nm must be >= 0 or None")
+    if limit is not None and limit < 1:
+        raise ValueError("limit must be >= 1 or None")
     motif_order = canonical_kmers(k)
     motif_to_idx = {motif: idx for idx, motif in enumerate(motif_order)}
     counts = [0] * len(motif_order)

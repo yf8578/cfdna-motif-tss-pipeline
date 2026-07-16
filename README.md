@@ -1,159 +1,157 @@
-# Single-end cfDNA / NIPT Feature Extraction
+# cfDNA Features
 
-面向 **35 bp 单端（single-end, SE）NIPT/cfDNA BAM** 的特征计算代码，当前提供：
+用于 **35 bp 单端（single-end, SE）NIPT/cfDNA BAM** 的 Python 特征计算包。
 
-- 5′ end motif 频率、count 和 motif diversity score（MDS）
+当前计算：
+
+- 5′ 4-mer end-motif count、frequency 和 motif diversity score（MDS）
 - 转录起始位点（TSS）周围的 read coverage profile
-- TSS 中心区覆盖、百万归一化分数和中心/背景覆盖比
+- TSS 中心区覆盖和中心/背景覆盖比
 
-本仓库只保留特征计算核心，不包含样本清单生成、数据下载、比对或下游统计建模代码。
+仓库只保留可导入的特征计算模块，不包含 CLI、样本清单生成、比对流程或下游建模代码。
 
-> 双端 BAM 可以逐 read 运行，但代码不会重建 fragment。read1/read2 会分别计数，
-> 结果不能解释为 fragment-level motif 或 fragment coverage。
-
-## 核心文件
-
-- `end_motif_batch.py`：单样本或批量特征计算入口
-- `end_motif_utils.py`：motif 提取、过滤、计数和参考序列访问
-- `tss_coverage.py`：单端 read 的 TSS coverage 与 TSS score
-- `tests/`：toy BAM 集成测试
-
-## 推荐默认参数
-
-下表是针对 **35 bp 单端 NIPT BAM** 的默认配置。`k=4` 和 TSS ±1 kb 是常见方法定义；
-MAPQ、NM 等阈值没有跨研究统一标准，当前值是质量与保留率之间的工程折中。
-
-| 参数 | 默认值 | 建议与含义 |
-|---|---:|---|
-| `--k` | `4` | 生成 256 个 4-mer，便于与主流 cfDNA end-motif 研究比较 |
-| `--min-mapq` | `20` | 适合 35 bp 单端数据的折中；强调特异性时可提高到 `30` |
-| `--max-nm` | `2` | 35 bp read 最多允许 2 个 mismatch/indel；不同 read 长度应重新评估 |
-| duplicate | 默认删除 | PCR duplicate 不重复贡献 motif 或 TSS coverage |
-| secondary/supplementary | 默认删除 | 避免同一 read 的多条比对重复计数 |
-| chromosome | 默认常染色体、X、Y、M/MT | 排除 alt/random contig；兼容 `chr1` 和 `1` 命名 |
-| BAM 完整性 | 默认严格 | 缺少 EOF 标记时失败；只有确认文件完整时才使用 `--ignore-truncation` |
-| `--tss-window` | `1000` | 输出 TSS 上下游各 1 kb 的方向统一 coverage profile |
-| TSS center | `-250..+250` | 用于中心区 coverage；其余窗口作为背景计算中心/背景比 |
-| duplicate TSS | 不自动合并 | BED 中每一行作为一个独立 TSS，建议输入前完成注释版本控制和去重 |
-
-建议所有 case/control 样本使用完全一致的参考基因组、TSS BED、过滤参数和软件版本。
-如果 BAM 不是 35 bp 单端 NIPT 数据，不要机械沿用 `NM≤2`；应根据 read 长度和比对器重新校准。
+> 双端 BAM 也会被逐 read 读取，但本包不会配对或重建 fragment。因此双端结果仍是
+> read-level 统计，不能解释为 fragment-level motif 或 fragment coverage。
 
 ## 安装
 
 ```bash
-python -m pip install -r requirements.txt
+python -m pip install -e .
 ```
 
-输入 BAM 必须与 FASTA 使用同一参考版本。TSS coverage 还要求 BAM 已建立 `.bai` 索引。
-
-## 单样本运行
-
-只计算 4-mer motif，直接使用推荐默认值：
+默认只依赖 `pysam`。如需使用 `pyfastx` 加速 FASTA 随机访问：
 
 ```bash
-python end_motif_batch.py \
-  --bam /path/to/sample.bam \
-  --sample sample01 \
-  --group all \
-  --fasta /path/to/reference.fa \
-  --outdir /path/to/output \
-  --workers 1
+python -m pip install -e '.[fast-fasta]'
 ```
 
-同时计算 motif 与 TSS 特征：
+## 最小用法
 
-```bash
-python end_motif_batch.py \
-  --bam /path/to/sample.bam \
-  --sample sample01 \
-  --group all \
-  --fasta /path/to/reference.fa \
-  --tss-bed /path/to/tss.bed \
-  --outdir /path/to/output \
-  --workers 1
+```python
+from cfdna_features import analyze_sample
+
+features = analyze_sample(
+    "sample.bam",
+    "reference.fa",
+)
+
+print(features.motifs.total)
+print(features.motifs.frequencies)
+print(features.motifs.frequencies_by_motif)
+print(features.motifs.mds)
 ```
 
-不传 `--sample` 时，会从 BAM 文件名自动去除常见后缀得到样本名。
+同时计算 TSS 特征：
 
-## 批量运行
+```python
+from cfdna_features import analyze_sample
 
-批量模式接受三列、无表头 TSV：
+features = analyze_sample(
+    "sample.bam",
+    "reference.fa",
+    tss_bed="tss.bed",
+)
 
-```text
-group1 sample01 /path/to/sample01.bam
-group1 sample02 /path/to/sample02.bam
-group2 sample03 /path/to/sample03.bam
+print(features.tss.coverage)
+print(features.tss.gene_mid_coverage)
+print(features.tss.mid_to_background_ratio)
 ```
 
-列之间使用制表符。运行命令：
+函数返回内存对象，不会自动创建输出目录或 manifest。调用者可直接转成 pandas、写入数据库，
+或在 notebook 中继续分析。
 
-```bash
-python end_motif_batch.py \
-  --bam-list /path/to/bam_list.tsv \
-  --fasta /path/to/reference.fa \
-  --tss-bed /path/to/tss.bed \
-  --outdir /path/to/output \
-  --workers 4 \
-  --skip-existing \
-  --merge-out /path/to/output/motif.merge.tsv
+## 推荐默认参数
+
+默认值集中在 `AnalysisConfig`，针对 35 bp 单端 NIPT 数据：
+
+```python
+from cfdna_features import AnalysisConfig, analyze_sample
+
+config = AnalysisConfig(
+    k=4,
+    min_mapq=20,
+    max_nm=2,
+    keep_duplicates=False,
+    canonical_only=True,
+    ignore_truncation=False,
+    reference_backend="auto",
+    tss_window=1000,
+    tss_mid_start=-250,
+    tss_mid_end=250,
+)
+
+features = analyze_sample(
+    "sample.bam",
+    "reference.fa",
+    tss_bed="tss.bed",
+    config=config,
+)
 ```
 
-`--skip-existing` 只有在输出表完整，且 BAM、FASTA、TSS BED 与参数元数据一致时才跳过。
+| 参数 | 默认值 | 推荐理由 |
+|---|---:|---|
+| `k` | `4` | 主流 cfDNA end-motif 定义，共 256 个特征 |
+| `min_mapq` | `20` | 35 bp 单端 read 的工程折中；强调特异性时可改为 `30` |
+| `max_nm` | `2` | 35 bp read 最多允许 2 个 mismatch/indel |
+| `keep_duplicates` | `False` | PCR duplicate 不重复贡献 motif 或 coverage |
+| `canonical_only` | `True` | 默认排除 alt/random contig，兼容 `chr1` 与 `1` 命名 |
+| `ignore_truncation` | `False` | 默认拒绝可能不完整的 BAM |
+| `tss_window` | `1000` | TSS 上下游各 1 kb |
+| TSS center | `-250..+250` | 中心区 coverage，其余窗口作为背景 |
 
-## TSS BED
+`k=4` 和 TSS ±1 kb 有常见方法学依据；MAPQ/NM 没有跨研究统一标准，当前值是工程默认值。
+正式队列应通过 read 保留率、技术重复一致性、批次效应和 motif 稳定性进行验证。
 
-推荐使用标准 BED6：
+注意：
 
-```text
-chr1  11868  11869  DDX11L1  0  +
+- 默认 `max_nm=2` 要求 BAM 包含 `NM` tag；没有该 tag 时设置 `max_nm=None`
+- read 长度明显长于 35 bp 时，应重新评估 `max_nm`
+- 所有 case/control 必须使用相同参考基因组、TSS BED、配置和软件版本
+- TSS coverage 要求 BAM 已建立索引
+- 超低深度 NIPT 的单基因 TSS coverage 可能很稀疏，聚合 profile 通常更稳健
+- 跨批次 TSS 分析还应单独评估和校正 GC bias
+
+## 直接调用底层模块
+
+```python
+from cfdna_features import count_end_motifs
+from cfdna_features import compute_tss_coverage, load_tss_bed
+
+motifs, counts, stats = count_end_motifs(
+    "sample.bam",
+    "reference.fa",
+    min_mapq=30,
+    max_nm=None,
+)
+
+tss = compute_tss_coverage(
+    "sample.bam",
+    load_tss_bed("tss.bed"),
+    window=1000,
+    mid_start=-250,
+    mid_end=250,
+)
 ```
 
-同时兼容 BED3，以及第 4 列为 strand、最后一列为名称的扩展 BED7。坐标为 BED 的
-0-based、half-open 定义。一碱基区间直接作为 TSS；已扩展的对称窗口取区间中点。
-负链 TSS 会翻转，使负坐标始终表示转录上游、正坐标表示转录下游。
-
-这里的 coverage 是单端 read 在参考基因组上的**实际比对跨度**，不会根据假定片段长度
-向外延伸。超低深度 NIPT 中单个基因的 TSS score 可能很稀疏，聚合 profile 通常更稳健；
-跨批次比较还应评估 GC bias。
-
-## 输出
-
-每个样本默认生成：
-
-- `<sample>.end_motif.4mer.freq.tsv`：motif、count、frequency
-- `<sample>.end_motif.4mer.freq.tsv.meta.json`：输入文件身份和运行参数
-
-启用 TSS 时增加：
-
-- `<sample>.tss.profile.tsv`：相对位置、coverage sum、mean coverage、coverage CPM
-- `<sample>.tss.scores.tsv`：每个 TSS 的中心区 coverage 和百万归一化分数
-- `<sample>.tss.summary.tsv`：有效 TSS、合格 read 数和中心/背景覆盖比
-
-批量任务还会生成 `run_summary.tsv`、`freq_manifest.tsv`，并可通过 `--merge-out`
-输出 motif frequency 与 MDS 矩阵。
-
-## 何时覆盖默认值
-
-- 想提高比对特异性：使用 `--min-mapq 30`
-- 上游已可靠去重但希望保留 duplicate 标记记录：明确使用 `--keep-duplicates`
-- read 长度明显长于 35 bp：重新评估 `--max-nm`，不要直接沿用 `2`
-- 需要 6-mer 探索：使用 `--k 6`，但特征数会从 256 增至 4096
-- 调试小样本：使用 `--sample-limit 10000 --workers 1`
-- 机械盘或网络盘：建议 `--workers 2` 到 `4`，避免并发随机读取拖慢整体速度
+TSS BED 推荐使用标准 BED6。坐标遵循 BED 的 0-based、half-open 定义。负链 TSS 会翻转，
+使负坐标始终表示转录上游、正坐标表示转录下游。coverage 使用 read 的实际比对跨度，
+不会根据假定片段长度向外延伸。
 
 ## 方法依据
 
-- 4-mer 5′ end motif 和按全部 fragment ends 归一化：
+- 4-mer 5′ end motif：
   [Jiang et al., Cancer Discovery, 2020](https://doi.org/10.1158/2159-8290.CD-19-0622)
-- 单端 35 bp NIPT 数据中的 4-mer motif 与 MDS：
+- 单端 35 bp NIPT 的 4-mer motif 与 MDS：
   [cfGWAS reveal genetic basis of cell-free DNA end motifs](https://pmc.ncbi.nlm.nih.gov/articles/PMC12913877/)
-- cfDNA TSS/nucleosome footprint 基础：
+- cfDNA TSS/nucleosome footprint：
   [Snyder et al., Cell, 2016](https://doi.org/10.1016/j.cell.2015.11.050)
-- NIPT TSS profile 使用 TSS ±1 kb，并指出 GC bias 的影响：
+- NIPT TSS ±1 kb profile 与 GC bias：
   [A Deep-Learning Pipeline for TSS Coverage Imputation](https://pmc.ncbi.nlm.nih.gov/articles/PMC8678047/)
 - TSS ±500 bp、中心 ±250 bp 与侧翼归一化示例：
   [Longitudinal integrative cfDNA analysis in gestational diabetes](https://pmc.ncbi.nlm.nih.gov/articles/PMC11384941/)
 
-这些论文支持特征定义，但不意味着 MAPQ/NM 存在唯一标准。默认过滤值应在正式队列中通过
-read 保留率、motif 稳定性、批次效应和重复样本一致性进一步验证。
+## 测试
+
+```bash
+python -m unittest discover -s tests -v
+```

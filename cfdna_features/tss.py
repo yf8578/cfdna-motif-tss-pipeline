@@ -1,7 +1,5 @@
-#!/usr/bin/env python3
 from __future__ import annotations
 
-import argparse
 import csv
 import os
 from contextlib import contextmanager
@@ -10,10 +8,7 @@ from pathlib import Path
 
 import pysam
 
-try:
-    from .end_motif_utils import read_passes_filters
-except ImportError:  # Direct execution
-    from end_motif_utils import read_passes_filters
+from .motif import read_passes_filters
 
 
 @contextmanager
@@ -42,8 +37,36 @@ class TssCoverageResult:
     valid_tss: int
     skipped_tss: int
     passing_reads: int
+    window: int
     mid_start: int
     mid_end: int
+
+    @property
+    def relative_positions(self) -> range:
+        return range(-self.window, self.window + 1)
+
+    @property
+    def mid_coverage(self) -> int:
+        start = self.window + self.mid_start
+        stop = self.window + self.mid_end + 1
+        return sum(self.coverage[start:stop])
+
+    @property
+    def mid_mean_coverage(self) -> float:
+        width = self.mid_end - self.mid_start + 1
+        return self.mid_coverage / width
+
+    @property
+    def background_mean_coverage(self) -> float:
+        start = self.window + self.mid_start
+        stop = self.window + self.mid_end + 1
+        background = self.coverage[:start] + self.coverage[stop:]
+        return sum(background) / len(background) if background else 0.0
+
+    @property
+    def mid_to_background_ratio(self) -> float:
+        background = self.background_mean_coverage
+        return self.mid_mean_coverage / background if background else 0.0
 
 
 def load_tss_bed(path: str | Path) -> list[TssSite]:
@@ -168,18 +191,19 @@ def compute_tss_coverage(
                     read, min_mapq, max_nm, keep_duplicates, canonical_only=False
                 ):
                     continue
-                overlap_start = max(region_start, read.reference_start)
-                overlap_end = min(region_end, read.reference_end)
-                if overlap_start >= overlap_end:
-                    continue
-                if site.strand == "+":
-                    left = overlap_start - region_start
-                    right = overlap_end - region_start
-                else:
-                    left = window + site.tss0 - overlap_end + 1
-                    right = window + site.tss0 - overlap_start + 1
-                _add_span(site_diff, left, right)
-                _add_span(total_diff, left, right)
+                for block_start, block_end in read.get_blocks():
+                    overlap_start = max(region_start, block_start)
+                    overlap_end = min(region_end, block_end)
+                    if overlap_start >= overlap_end:
+                        continue
+                    if site.strand == "+":
+                        left = overlap_start - region_start
+                        right = overlap_end - region_start
+                    else:
+                        left = window + site.tss0 - overlap_end + 1
+                        right = window + site.tss0 - overlap_start + 1
+                    _add_span(site_diff, left, right)
+                    _add_span(total_diff, left, right)
             site_coverage = _coverage_from_diff(site_diff)
             mid_slice = slice(window + mid_start, window + mid_end + 1)
             gene_mid_coverage.append((site, sum(site_coverage[mid_slice])))
@@ -198,6 +222,7 @@ def compute_tss_coverage(
         valid_tss=len(valid_sites),
         skipped_tss=skipped_tss,
         passing_reads=passing_reads,
+        window=window,
         mid_start=mid_start,
         mid_end=mid_end,
     )
@@ -214,6 +239,8 @@ def write_tss_outputs(
 ) -> dict[str, Path]:
     if mid_start > mid_end or mid_start < -window or mid_end > window:
         raise ValueError("mid region must satisfy -window <= mid_start <= mid_end <= window")
+    if result.window != window:
+        raise ValueError("output window must match the window used during coverage calculation")
     if (mid_start, mid_end) != (result.mid_start, result.mid_end):
         raise ValueError("output mid region must match the region used during coverage calculation")
     out_prefix = Path(out_prefix)
@@ -233,7 +260,6 @@ def write_tss_outputs(
             coverage_cpm = coverage * 1_000_000 / denominator if denominator else 0.0
             writer.writerow([index - window, coverage, mean_coverage, coverage_cpm])
 
-    mid_slice = slice(window + mid_start, window + mid_end + 1)
     all_mid_coverage = sum(coverage for _, coverage in result.gene_mid_coverage)
     with _atomic_text_writer(paths["scores"]) as handle:
         writer = csv.writer(handle, delimiter="\t")
@@ -255,13 +281,6 @@ def write_tss_outputs(
                 [group, sample, site.name, site.chrom, site.tss0, site.strand, coverage, score]
             )
 
-    mid_values = result.coverage[mid_slice]
-    background_values = result.coverage[: mid_slice.start] + result.coverage[mid_slice.stop :]
-    mid_mean = sum(mid_values) / len(mid_values) if mid_values else 0.0
-    background_mean = (
-        sum(background_values) / len(background_values) if background_values else 0.0
-    )
-    mid_background_ratio = mid_mean / background_mean if background_mean else 0.0
     summary_rows = [
         ("group", group),
         ("sample", sample),
@@ -272,68 +291,12 @@ def write_tss_outputs(
         ("skipped_tss", result.skipped_tss),
         ("passing_reads", result.passing_reads),
         ("all_mid_coverage", all_mid_coverage),
-        ("mid_mean_coverage", mid_mean),
-        ("background_mean_coverage", background_mean),
-        ("mid_to_background_ratio", mid_background_ratio),
+        ("mid_mean_coverage", result.mid_mean_coverage),
+        ("background_mean_coverage", result.background_mean_coverage),
+        ("mid_to_background_ratio", result.mid_to_background_ratio),
     ]
     with _atomic_text_writer(paths["summary"]) as handle:
         writer = csv.writer(handle, delimiter="\t")
         writer.writerow(["metric", "value"])
         writer.writerows(summary_rows)
     return paths
-
-
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Single-end read coverage around transcription start sites",
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
-    )
-    parser.add_argument("--bam", required=True)
-    parser.add_argument("--tss-bed", required=True, help="BED3/BED6 or legacy BED7")
-    parser.add_argument("--out-prefix", required=True)
-    parser.add_argument("--group", default="", help="Optional group label")
-    parser.add_argument("--sample", default="", help="Optional sample label")
-    parser.add_argument("--window", type=int, default=1000, help="TSS flank length")
-    parser.add_argument("--mid-start", type=int, default=-250, help="Center start offset")
-    parser.add_argument("--mid-end", type=int, default=250, help="Center end offset")
-    parser.add_argument("--min-mapq", type=int, default=20, help="Minimum mapping quality")
-    parser.add_argument("--max-nm", type=int, default=2, help="Maximum NM edit distance")
-    parser.add_argument(
-        "--keep-duplicates", action="store_true", help="Retain duplicate-marked reads"
-    )
-    parser.add_argument(
-        "--ignore-truncation", action="store_true", help="Allow BAMs without EOF marker"
-    )
-    return parser.parse_args()
-
-
-def main() -> int:
-    args = parse_args()
-    sites = load_tss_bed(args.tss_bed)
-    result = compute_tss_coverage(
-        bam_path=args.bam,
-        sites=sites,
-        window=args.window,
-        mid_start=args.mid_start,
-        mid_end=args.mid_end,
-        min_mapq=args.min_mapq,
-        max_nm=args.max_nm,
-        keep_duplicates=args.keep_duplicates,
-        ignore_truncation=args.ignore_truncation,
-    )
-    paths = write_tss_outputs(
-        result=result,
-        out_prefix=args.out_prefix,
-        window=args.window,
-        mid_start=args.mid_start,
-        mid_end=args.mid_end,
-        group=args.group,
-        sample=args.sample,
-    )
-    for name, path in paths.items():
-        print(f"[OK] {name}: {path}")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

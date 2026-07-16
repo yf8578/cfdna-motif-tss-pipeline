@@ -4,10 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-try:
-    from motif_pipeline.tss_coverage import compute_tss_coverage, load_tss_bed, write_tss_outputs
-except ImportError:  # Standalone repository root
-    from tss_coverage import compute_tss_coverage, load_tss_bed, write_tss_outputs
+from cfdna_features.tss import compute_tss_coverage, load_tss_bed, write_tss_outputs
 
 
 TOY_BAM = Path(__file__).resolve().parent / "data" / "toy.bam"

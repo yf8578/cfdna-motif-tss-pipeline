@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import os
 import subprocess
 import sys
 import tempfile
@@ -45,9 +46,15 @@ class ExtractMotifBatchTests(unittest.TestCase):
 
             motif_path = workdir / "results" / "toy.motif.4mer.tsv"
             summary_path = workdir / "results" / "toy.motif.4mer.summary.tsv"
+            frequency_matrix = workdir / "results" / "motif.4mer.frequency_matrix.tsv"
+            count_matrix = workdir / "results" / "motif.4mer.count_matrix.tsv"
+            batch_summary = workdir / "results" / "motif.4mer.batch_summary.tsv"
             self.assertEqual(completed.returncode, 0, completed.stderr)
             self.assertTrue(motif_path.exists())
             self.assertTrue(summary_path.exists())
+            self.assertTrue(frequency_matrix.exists())
+            self.assertTrue(count_matrix.exists())
+            self.assertTrue(batch_summary.exists())
 
             with motif_path.open(encoding="utf-8") as handle:
                 rows = list(csv.DictReader(handle, delimiter="\t"))
@@ -60,6 +67,18 @@ class ExtractMotifBatchTests(unittest.TestCase):
             self.assertIn("valid_motif_reads\t3", summary)
             self.assertIn("min_mapq\t20", summary)
             self.assertIn(f"reference_fasta\t{DATA / 'toy.fa'}", summary)
+            self.assertIn("software_version\t0.2.0", summary)
+            self.assertIn(f"bam_size\t{(DATA / 'toy.bam').stat().st_size}", summary)
+            self.assertIn("filtered_low_mapq\t1", summary)
+
+            with frequency_matrix.open(encoding="utf-8") as handle:
+                matrix_rows = list(csv.DictReader(handle, delimiter="\t"))
+            self.assertEqual(matrix_rows[0]["sample"], "toy")
+            self.assertEqual(len(matrix_rows[0]), 257)
+
+            batch_text = batch_summary.read_text(encoding="utf-8")
+            self.assertIn("toy\tsucceeded", batch_text)
+            self.assertIn("software_version", batch_text.splitlines()[0])
 
     def test_failed_rerun_removes_stale_sample_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -93,6 +112,99 @@ class ExtractMotifBatchTests(unittest.TestCase):
             self.assertEqual(completed.returncode, 1)
             self.assertFalse(motif_path.exists())
             self.assertFalse(summary_path.exists())
+            batch_summary = (
+                output_dir / "motif.4mer.batch_summary.tsv"
+            ).read_text(encoding="utf-8")
+            self.assertIn("toy\tfailed", batch_summary)
+            self.assertIn("BAM not found", batch_summary)
+
+    def test_skip_existing_reuses_only_matching_complete_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workdir = Path(tmpdir)
+            input_path = workdir / "samples.tsv"
+            relative_bam = os.path.relpath(DATA / "toy.bam", workdir.resolve())
+            input_path.write_text(f"toy\t{relative_bam}\n", encoding="utf-8")
+            output_dir = workdir / "results"
+            command = [
+                sys.executable,
+                str(SCRIPT),
+                "-i",
+                str(input_path),
+                "-r",
+                str(DATA / "toy.fa"),
+                "-o",
+                str(output_dir),
+                "--reference-backend",
+                "pysam",
+            ]
+            first = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            summary_path = output_dir / "toy.motif.4mer.summary.tsv"
+            original_mtime = summary_path.stat().st_mtime_ns
+
+            second = subprocess.run(
+                [*command, "--skip-existing"],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+            )
+
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertIn("[SKIPPED] toy", second.stdout)
+            self.assertEqual(summary_path.stat().st_mtime_ns, original_mtime)
+            batch_summary = (
+                output_dir / "motif.4mer.batch_summary.tsv"
+            ).read_text(encoding="utf-8")
+            self.assertIn("toy\tskipped", batch_summary)
+
+            changed = subprocess.run(
+                [*command, "--skip-existing", "--min-mapq", "30"],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(changed.returncode, 0, changed.stderr)
+            self.assertIn("[OK] toy", changed.stdout)
+            self.assertIn(
+                "min_mapq\t30", summary_path.read_text(encoding="utf-8")
+            )
+
+    def test_workers_process_multiple_samples_and_preserve_input_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workdir = Path(tmpdir)
+            input_path = workdir / "samples.tsv"
+            input_path.write_text(
+                f"first\t{DATA / 'toy.bam'}\nsecond\t{DATA / 'toy.bam'}\n",
+                encoding="utf-8",
+            )
+            output_dir = workdir / "results"
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "-i",
+                    str(input_path),
+                    "-r",
+                    str(DATA / "toy.fa"),
+                    "-o",
+                    str(output_dir),
+                    "--reference-backend",
+                    "pysam",
+                    "--workers",
+                    "2",
+                ],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            with (output_dir / "motif.4mer.frequency_matrix.tsv").open(
+                encoding="utf-8"
+            ) as handle:
+                rows = list(csv.DictReader(handle, delimiter="\t"))
+            self.assertEqual([row["sample"] for row in rows], ["first", "second"])
 
 
 if __name__ == "__main__":

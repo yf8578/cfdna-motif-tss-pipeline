@@ -21,3 +21,8 @@ testbam*.tsv
 run_summary.tsv
 freq_manifest.tsv
 motif.merge.tsv
+*.motif.*mer.tsv
+*.motif.*mer.summary.tsv
+motif.*mer.frequency_matrix.tsv
+motif.*mer.count_matrix.tsv
+motif.*mer.batch_summary.tsv

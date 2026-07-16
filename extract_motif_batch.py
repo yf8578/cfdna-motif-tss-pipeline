@@ -6,12 +6,22 @@ from __future__ import annotations
 import argparse
 import csv
 import os
+import time
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import repeat
 from pathlib import Path
 from typing import Iterator, TextIO
 
-from cfdna_features import AnalysisConfig, SampleFeatures, analyze_sample
+from cfdna_features import (
+    AnalysisConfig,
+    MotifFeatures,
+    SampleFeatures,
+    __version__,
+    analyze_sample,
+)
+from cfdna_features.motif import FILTER_REASONS, ReferenceAccessor, canonical_kmers
 
 
 DEFAULT_CONFIG = AnalysisConfig()
@@ -22,6 +32,15 @@ class BatchSample:
     sample: str
     bam_path: Path
     output_dir: Path
+
+
+@dataclass(frozen=True)
+class SampleExecution:
+    sample: BatchSample
+    features: SampleFeatures | None
+    status: str
+    elapsed_seconds: float
+    error: str = ""
 
 
 @contextmanager
@@ -74,9 +93,9 @@ def load_batch_samples(
     if not samples:
         raise ValueError(f"No samples found in {input_path}")
 
-    output_paths = [sample.output_dir / f"{sample.sample}.motif.4mer.tsv" for sample in samples]
-    if len(output_paths) != len(set(output_paths)):
-        raise ValueError("Input contains duplicate sample/output-directory combinations")
+    sample_names = [sample.sample for sample in samples]
+    if len(sample_names) != len(set(sample_names)):
+        raise ValueError("Input contains duplicate sample names")
     return samples
 
 
@@ -115,6 +134,89 @@ def _remove_sample_outputs(sample: BatchSample, k: int) -> None:
         path.unlink(missing_ok=True)
 
 
+def _expected_metadata(
+    sample: BatchSample, reference_fasta: Path, config: AnalysisConfig
+) -> dict[str, str]:
+    bam_stat = sample.bam_path.stat()
+    reference_stat = reference_fasta.stat()
+    return {
+        "sample": sample.sample,
+        "software_version": __version__,
+        "bam": str(sample.bam_path),
+        "bam_size": str(bam_stat.st_size),
+        "bam_mtime_ns": str(bam_stat.st_mtime_ns),
+        "reference_fasta": str(reference_fasta),
+        "reference_size": str(reference_stat.st_size),
+        "reference_mtime_ns": str(reference_stat.st_mtime_ns),
+        "k": str(config.k),
+        "min_mapq": str(config.min_mapq),
+        "max_nm": "none" if config.max_nm is None else str(config.max_nm),
+        "keep_duplicates": str(config.keep_duplicates),
+        "canonical_only": str(config.canonical_only),
+        "ignore_truncation": str(config.ignore_truncation),
+        "reference_backend_requested": config.reference_backend,
+    }
+
+
+def _load_existing_features(
+    sample: BatchSample, reference_fasta: Path, config: AnalysisConfig
+) -> SampleFeatures | None:
+    motif_path, summary_path = _sample_output_paths(sample, config.k)
+    if not motif_path.is_file() or not summary_path.is_file():
+        return None
+    try:
+        with summary_path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.reader(handle, delimiter="\t"))
+        if not rows or rows[0] != ["metric", "value"]:
+            return None
+        metadata = {row[0]: row[1] for row in rows[1:] if len(row) == 2}
+        expected_metadata = _expected_metadata(sample, reference_fasta, config)
+        if any(
+            metadata.get(key) != value
+            for key, value in expected_metadata.items()
+        ):
+            return None
+
+        with motif_path.open(newline="", encoding="utf-8") as handle:
+            motif_rows = list(csv.DictReader(handle, delimiter="\t"))
+        expected_motifs = canonical_kmers(config.k)
+        if [row.get("motif") for row in motif_rows] != expected_motifs:
+            return None
+        counts = [int(row["count"]) for row in motif_rows]
+        if any(count < 0 for count in counts):
+            return None
+        total = sum(counts)
+        frequencies = [float(row["frequency"]) for row in motif_rows]
+        expected_frequencies = (
+            [count / total for count in counts]
+            if total
+            else [0.0] * len(counts)
+        )
+        if any(
+            abs(observed - expected) > 1e-12
+            for observed, expected in zip(frequencies, expected_frequencies)
+        ):
+            return None
+        filter_counts = {
+            reason: int(metadata.get(f"filtered_{reason}", "0"))
+            for reason in FILTER_REASONS
+        }
+        stats = {
+            "bam_path": str(sample.bam_path),
+            "fasta_path": str(reference_fasta),
+            "k": config.k,
+            "total_reads_seen": int(metadata.get("total_reads_seen", total)),
+            "reads_passing_filters": int(metadata.get("reads_passing_filters", total)),
+            "motif_records": total,
+            "filter_counts": filter_counts,
+            "reference_backend": metadata.get("reference_backend_used", "unknown"),
+            "reference_fallback_reason": None,
+        }
+        return SampleFeatures(MotifFeatures(expected_motifs, counts, stats), None)
+    except (KeyError, OSError, TypeError, ValueError):
+        return None
+
+
 def write_sample_outputs(
     sample: BatchSample,
     features: SampleFeatures,
@@ -122,6 +224,7 @@ def write_sample_outputs(
     config: AnalysisConfig,
 ) -> None:
     motif_path, summary_path = _sample_output_paths(sample, config.k)
+    metadata = _expected_metadata(sample, reference_fasta, config)
 
     with _atomic_text_writer(motif_path) as handle:
         writer = csv.writer(handle, delimiter="\t")
@@ -136,24 +239,140 @@ def write_sample_outputs(
     with _atomic_text_writer(summary_path) as handle:
         writer = csv.writer(handle, delimiter="\t")
         writer.writerow(["metric", "value"])
-        writer.writerows(
+        rows: list[tuple[str, object]] = list(metadata.items())
+        rows.extend(
             [
-                ("sample", sample.sample),
-                ("bam", sample.bam_path),
-                ("reference_fasta", reference_fasta),
-                ("k", config.k),
-                ("min_mapq", config.min_mapq),
-                ("max_nm", "none" if config.max_nm is None else config.max_nm),
-                ("keep_duplicates", config.keep_duplicates),
-                ("canonical_only", config.canonical_only),
-                ("reference_backend_requested", config.reference_backend),
                 (
                     "reference_backend_used",
                     features.motifs.stats["reference_backend"],
                 ),
+                ("total_reads_seen", features.motifs.stats["total_reads_seen"]),
+                (
+                    "reads_passing_filters",
+                    features.motifs.stats["reads_passing_filters"],
+                ),
                 ("valid_motif_reads", features.motifs.total),
                 ("mds", features.motifs.mds),
             ]
+        )
+        rows.extend(
+            (f"filtered_{reason}", count)
+            for reason, count in features.motifs.stats["filter_counts"].items()
+        )
+        writer.writerows(rows)
+
+
+def write_batch_outputs(
+    output_dir: Path,
+    reference_fasta: Path,
+    config: AnalysisConfig,
+    successful: list[tuple[BatchSample, SampleFeatures, str, float]],
+    batch_rows: list[dict[str, object]],
+) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    frequency_path = output_dir / f"motif.{config.k}mer.frequency_matrix.tsv"
+    count_path = output_dir / f"motif.{config.k}mer.count_matrix.tsv"
+    summary_path = output_dir / f"motif.{config.k}mer.batch_summary.tsv"
+
+    motif_order = canonical_kmers(config.k)
+    with _atomic_text_writer(frequency_path) as handle:
+        writer = csv.writer(handle, delimiter="\t")
+        writer.writerow(["sample", *motif_order])
+        for sample, features, _, _ in successful:
+            writer.writerow([sample.sample, *features.motifs.frequencies])
+
+    with _atomic_text_writer(count_path) as handle:
+        writer = csv.writer(handle, delimiter="\t")
+        writer.writerow(["sample", *motif_order])
+        for sample, features, _, _ in successful:
+            writer.writerow([sample.sample, *features.motifs.counts])
+
+    filter_columns = [f"filtered_{reason}" for reason in FILTER_REASONS]
+    common = {
+        "software_version": __version__,
+        "reference_fasta": reference_fasta,
+        "k": config.k,
+        "min_mapq": config.min_mapq,
+        "max_nm": "none" if config.max_nm is None else config.max_nm,
+        "keep_duplicates": config.keep_duplicates,
+        "canonical_only": config.canonical_only,
+        "reference_backend": config.reference_backend,
+    }
+    for row in batch_rows:
+        row.update(common)
+    columns = [
+        "sample",
+        "status",
+        "bam",
+        "software_version",
+        "reference_fasta",
+        "k",
+        "min_mapq",
+        "max_nm",
+        "keep_duplicates",
+        "canonical_only",
+        "reference_backend",
+        "valid_motif_reads",
+        "mds",
+        "elapsed_seconds",
+        *filter_columns,
+        "error",
+    ]
+    with _atomic_text_writer(summary_path) as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=columns,
+            delimiter="\t",
+            extrasaction="ignore",
+        )
+        writer.writeheader()
+        writer.writerows(batch_rows)
+
+
+def _process_sample(
+    sample: BatchSample,
+    reference_fasta: Path,
+    config: AnalysisConfig,
+    skip_existing: bool,
+) -> SampleExecution:
+    started = time.perf_counter()
+    if not sample.bam_path.is_file():
+        _remove_sample_outputs(sample, config.k)
+        return SampleExecution(
+            sample,
+            None,
+            "failed",
+            time.perf_counter() - started,
+            f"BAM not found: {sample.bam_path}",
+        )
+    if skip_existing:
+        existing = _load_existing_features(sample, reference_fasta, config)
+        if existing is not None:
+            return SampleExecution(
+                sample,
+                existing,
+                "skipped",
+                time.perf_counter() - started,
+            )
+
+    _remove_sample_outputs(sample, config.k)
+    try:
+        features = analyze_sample(sample.bam_path, reference_fasta, config=config)
+        write_sample_outputs(sample, features, reference_fasta, config)
+        return SampleExecution(
+            sample,
+            features,
+            "succeeded",
+            time.perf_counter() - started,
+        )
+    except Exception as exc:
+        _remove_sample_outputs(sample, config.k)
+        return SampleExecution(
+            sample,
+            None,
+            "failed",
+            time.perf_counter() - started,
+            str(exc),
         )
 
 
@@ -162,41 +381,105 @@ def run_batch(
     reference_fasta: str | Path,
     output_dir: str | Path,
     config: AnalysisConfig | None = None,
+    skip_existing: bool = False,
+    workers: int = 1,
 ) -> tuple[int, int]:
-    """Process all TSV samples, returning ``(succeeded, failed)``."""
+    """Process all TSV samples, returning ``(succeeded_or_skipped, failed)``."""
+    if workers < 1:
+        raise ValueError("workers must be >= 1")
     config = config or AnalysisConfig()
     reference_fasta = Path(reference_fasta).expanduser().resolve()
     if not reference_fasta.is_file():
         raise FileNotFoundError(f"Reference FASTA not found: {reference_fasta}")
 
+    output_dir = Path(output_dir).expanduser().resolve()
     samples = load_batch_samples(input_path, output_dir)
-    succeeded = 0
-    failed = 0
-    for sample in samples:
-        _remove_sample_outputs(sample, config.k)
-        if not sample.bam_path.is_file():
-            failed += 1
-            print(f"[FAILED] {sample.sample}: BAM not found: {sample.bam_path}")
-            continue
-        try:
-            features = analyze_sample(
-                sample.bam_path,
-                reference_fasta,
-                config=config,
+    if workers == 1:
+        executions = [
+            _process_sample(sample, reference_fasta, config, skip_existing)
+            for sample in samples
+        ]
+    else:
+        reference = ReferenceAccessor(str(reference_fasta), config.reference_backend)
+        reference.close()
+        with ProcessPoolExecutor(max_workers=workers) as executor:
+            executions = list(
+                executor.map(
+                    _process_sample,
+                    samples,
+                    repeat(reference_fasta),
+                    repeat(config),
+                    repeat(skip_existing),
+                )
             )
-            write_sample_outputs(sample, features, reference_fasta, config)
-            succeeded += 1
-            print(
-                f"[OK] {sample.sample}: {features.motifs.total} motif reads, "
-                f"MDS={features.motifs.mds:.6f}"
-            )
-        except Exception as exc:
-            _remove_sample_outputs(sample, config.k)
-            failed += 1
-            print(f"[FAILED] {sample.sample}: {exc}")
 
-    print(f"Completed: {succeeded} succeeded, {failed} failed")
+    successful: list[tuple[BatchSample, SampleFeatures, str, float]] = []
+    batch_rows: list[dict[str, object]] = []
+    for execution in executions:
+        if execution.features is not None:
+            successful.append(
+                (
+                    execution.sample,
+                    execution.features,
+                    execution.status,
+                    execution.elapsed_seconds,
+                )
+            )
+            batch_rows.append(
+                _successful_batch_row(
+                    execution.sample,
+                    execution.features,
+                    execution.status,
+                    execution.elapsed_seconds,
+                )
+            )
+            label = "SKIPPED" if execution.status == "skipped" else "OK"
+            print(
+                f"[{label}] {execution.sample.sample}: "
+                f"{execution.features.motifs.total} motif reads, "
+                f"MDS={execution.features.motifs.mds:.6f}"
+            )
+        else:
+            batch_rows.append(
+                {
+                    "sample": execution.sample.sample,
+                    "status": "failed",
+                    "bam": execution.sample.bam_path,
+                    "elapsed_seconds": execution.elapsed_seconds,
+                    "error": execution.error,
+                }
+            )
+            print(f"[FAILED] {execution.sample.sample}: {execution.error}")
+
+    succeeded = len(successful)
+    failed = len(executions) - succeeded
+    write_batch_outputs(output_dir, reference_fasta, config, successful, batch_rows)
+    print(f"Completed: {succeeded} succeeded or skipped, {failed} failed")
     return succeeded, failed
+
+
+def _successful_batch_row(
+    sample: BatchSample,
+    features: SampleFeatures,
+    status: str,
+    elapsed: float,
+) -> dict[str, object]:
+    row: dict[str, object] = {
+        "sample": sample.sample,
+        "status": status,
+        "bam": sample.bam_path,
+        "valid_motif_reads": features.motifs.total,
+        "mds": features.motifs.mds,
+        "elapsed_seconds": elapsed,
+        "error": "",
+    }
+    row.update(
+        {
+            f"filtered_{reason}": count
+            for reason, count in features.motifs.stats["filter_counts"].items()
+        }
+    )
+    return row
 
 
 def _parse_max_nm(value: str) -> int | None:
@@ -218,6 +501,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-i", "--input", required=True, help="Two-column sample TSV")
     parser.add_argument("-r", "--reference", required=True, help="Reference FASTA")
     parser.add_argument("-o", "--output", required=True, help="Output directory")
+    parser.add_argument(
+        "--skip-existing",
+        action="store_true",
+        help="Reuse only complete outputs whose inputs and parameters still match",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Number of BAM samples to process concurrently (default: 1)",
+    )
     parser.add_argument(
         "--k",
         type=int,
@@ -267,6 +561,8 @@ def main() -> int:
             input_path=args.input,
             reference_fasta=args.reference,
             output_dir=args.output,
+            skip_existing=args.skip_existing,
+            workers=args.workers,
             config=AnalysisConfig(
                 k=args.k,
                 min_mapq=args.min_mapq,

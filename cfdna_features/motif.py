@@ -19,6 +19,19 @@ COMPLEMENT = str.maketrans(
     "ACGTRYSWKMBDHVNacgtryswkmbdhvn",
     "TGCAYRSWMKVHDBNtgcayrswmkvhdbn",
 )
+FILTER_REASONS = (
+    "unmapped",
+    "secondary",
+    "supplementary",
+    "duplicate",
+    "low_mapq",
+    "noncanonical_contig",
+    "missing_nm",
+    "high_nm",
+    "invalid_coordinates",
+    "reference_boundary",
+    "ambiguous_motif",
+)
 
 
 def revcomp(seq: str) -> str:
@@ -139,22 +152,45 @@ def read_passes_filters(
     keep_duplicates: bool,
     canonical_only: bool,
 ) -> bool:
+    return (
+        read_filter_reason(
+            read,
+            min_mapq=min_mapq,
+            max_nm=max_nm,
+            keep_duplicates=keep_duplicates,
+            canonical_only=canonical_only,
+        )
+        is None
+    )
+
+
+def read_filter_reason(
+    read: pysam.AlignedSegment,
+    min_mapq: int,
+    max_nm: int | None,
+    keep_duplicates: bool,
+    canonical_only: bool,
+) -> str | None:
     if read.is_unmapped or read.is_secondary or read.is_supplementary:
-        return False
+        if read.is_unmapped:
+            return "unmapped"
+        if read.is_secondary:
+            return "secondary"
+        return "supplementary"
     if not keep_duplicates and read.is_duplicate:
-        return False
+        return "duplicate"
     if read.mapping_quality < min_mapq:
-        return False
+        return "low_mapq"
     if canonical_only and not is_canonical_chrom(read.reference_name):
-        return False
+        return "noncanonical_contig"
     if max_nm is not None:
         try:
             nm = read.get_tag("NM")
         except KeyError:
-            return False
+            return "missing_nm"
         if nm > max_nm:
-            return False
-    return True
+            return "high_nm"
+    return None
 
 
 def _motif_from_read(
@@ -162,21 +198,32 @@ def _motif_from_read(
     reference: ReferenceAccessor,
     k: int,
 ) -> str | None:
+    motif, _ = _motif_from_read_with_reason(read, reference, k)
+    return motif
+
+
+def _motif_from_read_with_reason(
+    read: pysam.AlignedSegment,
+    reference: ReferenceAccessor,
+    k: int,
+) -> tuple[str | None, str | None]:
     chrom = read.reference_name
     start0 = read.reference_start
     end0 = read.reference_end
 
     if chrom is None or start0 is None or end0 is None:
-        return None
+        return None, "invalid_coordinates"
 
     if read.is_reverse:
         motif = revcomp(reference.fetch(chrom, end0 - k, end0))
     else:
         motif = reference.fetch(chrom, start0, start0 + k)
 
-    if len(motif) != k or set(motif) - set("ATCG"):
-        return None
-    return motif
+    if len(motif) != k:
+        return None, "reference_boundary"
+    if set(motif) - set("ATCG"):
+        return None, "ambiguous_motif"
+    return motif, None
 
 
 def count_end_motifs(
@@ -204,6 +251,8 @@ def count_end_motifs(
     counts = [0] * len(motif_order)
     total_reads = 0
     motif_records = 0
+    reads_passing_filters = 0
+    filter_counts = {reason: 0 for reason in FILTER_REASONS}
 
     reference = ReferenceAccessor(fasta_path, backend=reference_backend)
     try:
@@ -215,17 +264,25 @@ def count_end_motifs(
             validate_reference_compatibility(bam_file, reference, canonical_only)
             for read in bam_file.fetch(until_eof=True):
                 total_reads += 1
-                if not read_passes_filters(
+                filter_reason = read_filter_reason(
                     read=read,
                     min_mapq=min_mapq,
                     max_nm=max_nm,
                     keep_duplicates=keep_duplicates,
                     canonical_only=canonical_only,
-                ):
+                )
+                if filter_reason is not None:
+                    filter_counts[filter_reason] += 1
                     continue
+                reads_passing_filters += 1
 
-                motif = _motif_from_read(read=read, reference=reference, k=k)
+                motif, motif_reason = _motif_from_read_with_reason(
+                    read=read, reference=reference, k=k
+                )
                 if motif is None:
+                    if motif_reason is None:
+                        raise RuntimeError("Motif extraction failed without a reason")
+                    filter_counts[motif_reason] += 1
                     continue
 
                 counts[motif_to_idx[motif]] += 1
@@ -239,7 +296,9 @@ def count_end_motifs(
         "fasta_path": fasta_path,
         "k": k,
         "total_reads_seen": total_reads,
+        "reads_passing_filters": reads_passing_filters,
         "motif_records": motif_records,
+        "filter_counts": filter_counts,
         "reference_backend": reference.resolved_backend,
         "reference_fallback_reason": reference.fallback_reason,
     }

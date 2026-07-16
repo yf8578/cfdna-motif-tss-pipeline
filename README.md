@@ -90,7 +90,13 @@ cfdna-motif-batch -i samples.tsv -r /path/to/reference.fa -o motif_results
 每个样本生成：
 
 - `<sample>.motif.4mer.tsv`：256 个 motif 的 count 和 frequency
-- `<sample>.motif.4mer.summary.tsv`：参数、参考文件、有效 read 数和 MDS
+- `<sample>.motif.4mer.summary.tsv`：输入指纹、参数、过滤原因、有效 read 数和 MDS
+
+每批任务还会生成：
+
+- `motif.4mer.frequency_matrix.tsv`：样本 × 256 motif frequency 矩阵
+- `motif.4mer.count_matrix.tsv`：样本 × 256 motif count 矩阵
+- `motif.4mer.batch_summary.tsv`：成功、跳过和失败状态，过滤统计及错误原因
 
 脚本默认使用下文的推荐参数。常用覆盖方式：
 
@@ -102,7 +108,30 @@ python extract_motif_batch.py -i samples.tsv -r reference.fa -o results --min-ma
 python extract_motif_batch.py -i samples.tsv -r reference.fa -o results --max-nm none
 ```
 
-单个 BAM 失败不会阻止其他样本运行；只要存在失败样本，脚本最终退出码为 `1`。
+样本较多时，可以按照 BAM 并行：
+
+```bash
+python extract_motif_batch.py \
+  -i samples.tsv -r reference.fa -o results \
+  --workers 4
+```
+
+建议从 `2–4` 个 worker 开始。机械硬盘、NAS 或共享文件系统不宜设置过高。
+
+安全断点续跑：
+
+```bash
+python extract_motif_batch.py \
+  -i samples.tsv -r reference.fa -o results \
+  --workers 4 --skip-existing
+```
+
+只有以下信息全部一致且 motif 文件结构完整时才会跳过：软件版本、BAM/FASTA 路径、
+文件大小和纳秒修改时间、k、MAPQ、NM、duplicate、染色体范围和 FASTA backend。
+任一项变化都会重新计算。
+
+单个 BAM 失败不会阻止其他样本运行；只要存在失败样本，脚本最终退出码为 `1`，
+失败样本不会保留容易误用的旧结果。
 
 ## 推荐默认参数
 

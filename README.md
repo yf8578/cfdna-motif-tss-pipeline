@@ -1,6 +1,11 @@
-# Motif Pipeline
+# Single-end cfDNA / NIPT Motif and TSS Pipeline
 
-可迁移的 cfDNA / NIPT `5' end motif` 批量提取工具包。
+> **适用范围：本 pipeline 面向单端测序（single-end, SE）NIPT/cfDNA 数据开发并完成验证。**
+>
+> 双端 BAM 可以被逐 read 读取，但当前代码**不会配对、去重 fragment 或重建完整片段**，
+> 因而双端结果仍是 read-level 统计，不能解释为 fragment-level motif 或 fragment coverage。
+
+可迁移的单端 cfDNA / NIPT `5' end motif` 与 TSS 覆盖度批量分析工具包。
 
 这套目录可以单独拷走使用。建议保留整目录，不只拷单个脚本。
 
@@ -11,12 +16,17 @@
 - `make_bam_list.py`: 从 BAM 目录生成 `bam_list.tsv`
 - `merge_existing_freqs.py`: 不重跑 BAM，只把已有 `freq.tsv` 合并成矩阵
 - `run_end_motif.sh`: 可直接改路径复用的运行模板
-- `compare_soft_logic.py`: 对照软著逻辑和 Python 逻辑
 - `tss_coverage.py`: 单端 read 的 TSS 覆盖曲线和中心区分数
-- `soft_logic_biostrings_compare.R`: 软著 `Biostrings` 逻辑复现
 - `requirements.txt`: Python 依赖
 
 ## 分析对象
+
+| 输入与分析类型 | 支持情况 | 统计单位与说明 |
+|---|---|---|
+| 单端 BAM：5′ end motif | **正式支持，推荐** | 每条合格 read 贡献 1 个 motif |
+| 单端 BAM：TSS coverage | **正式支持，推荐** | 统计 read 的实际参考基因组比对跨度，不外推 fragment |
+| 双端 BAM：逐 read motif/coverage | 可运行，但未作为主要场景验证 | read1/read2 分别计数，不合并为 fragment |
+| 双端 BAM：fragment-level motif/coverage | **暂不支持** | 未根据配对关系重建 fragment，不应作 fragment-level 解释 |
 
 当前脚本提取的是：
 
@@ -32,7 +42,9 @@
 
 对双端数据：
 
-- 每个 fragment 通常贡献 2 个 `5' end motif`
+- 当前实现会把 read1 和 read2 当作两条独立 read，因此一个完整配对通常产生 2 个 motif 记录
+- 不检查两个 mate 是否共同构成有效 fragment，也不输出 fragment-level motif
+- TSS coverage 同样只叠加两条 read 各自的比对区间，不填充两端之间的完整 fragment 区域
 
 ## 依赖
 
@@ -122,14 +134,14 @@ python end_motif_batch.py \
 `--tss-bed` 支持：
 
 - 标准 BED6：`chrom start end name score strand`
-- 泳洁旧流程的 BED7：第 4 列为 `strand`，最后一列为基因/TSS 名称
+- 扩展 BED7：第 4 列为 `strand`，最后一列为基因/TSS 名称
 - BED3：按正链处理并自动生成名称
 
 一碱基区间直接作为 TSS；已经扩展成 2001 bp 的旧版 TSS BED 会取区间中点。
-脚本自动兼容 `chr1` 与 `1` 两类染色体命名。TSS 覆盖定义与泳洁流程一致：
-统计过滤后单端 read 的实际比对跨度，不推断未知的 fragment 另一端。
+脚本自动兼容 `chr1` 与 `1` 两类染色体命名。TSS coverage 统计过滤后
+单端 read 的实际比对跨度，不推断未知的 fragment 另一端。
 
-推荐参数如果你想和软著逻辑保持一致：
+推荐生产参数：
 
 ```bash
 python end_motif_batch.py \
@@ -205,7 +217,7 @@ AAAT	567	0.00567
 启用 `--tss-bed` 时，每个样本还会输出：
 
 - `<sample>.tss.profile.tsv`：相对 TSS 位置、覆盖总和、每 TSS 平均覆盖和 CPM
-- `<sample>.tss.scores.tsv`：各基因/TSS 中心区覆盖及旧流程兼容的百万分数
+- `<sample>.tss.scores.tsv`：各基因/TSS 中心区覆盖及百万归一化分数
 - `<sample>.tss.summary.tsv`：有效 TSS 数、过滤后 read 数、中心/背景覆盖比等
 
 负链 TSS 会翻转方向，因此 profile 中的负坐标始终表示转录上游，正坐标表示转录下游。

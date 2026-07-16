@@ -7,6 +7,8 @@ import argparse
 import csv
 import math
 import os
+import stat
+import tempfile
 import time
 import unicodedata
 from concurrent.futures import ProcessPoolExecutor
@@ -48,10 +50,19 @@ class SampleExecution:
 @contextmanager
 def _atomic_text_writer(path: Path) -> Iterator[TextIO]:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary_handle = tempfile.NamedTemporaryFile(
+        mode="w",
+        newline="",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        delete=False,
+    )
+    temporary = Path(temporary_handle.name)
     try:
-        with temporary.open("w", newline="", encoding="utf-8") as handle:
-            yield handle
+        with temporary_handle:
+            yield temporary_handle
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -61,14 +72,29 @@ def _atomic_text_writer(path: Path) -> Iterator[TextIO]:
 def _output_directory_lock(output_dir: Path) -> Iterator[None]:
     output_dir.mkdir(parents=True, exist_ok=True)
     lock_path = output_dir / ".cfdna_motif_batch.lock"
-    handle = lock_path.open("a+", encoding="utf-8")
+    open_flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(
+            lock_path,
+            open_flags | os.O_CREAT | os.O_EXCL,
+            0o600,
+        )
+    except FileExistsError:
+        descriptor = os.open(lock_path, open_flags)
+    try:
+        path_stat = os.lstat(lock_path)
+        descriptor_stat = os.fstat(descriptor)
+    except OSError:
+        os.close(descriptor)
+        raise
+    if not stat.S_ISREG(path_stat.st_mode) or not os.path.samestat(
+        path_stat, descriptor_stat
+    ):
+        os.close(descriptor)
+        raise OSError(f"Unsafe output lock file: {lock_path}")
+    handle = os.fdopen(descriptor, "r+", encoding="utf-8")
     locked = False
     try:
-        handle.seek(0)
-        if not handle.read(1):
-            handle.write("\0")
-            handle.flush()
-        handle.seek(0)
         try:
             if os.name == "nt":
                 import msvcrt
@@ -83,10 +109,6 @@ def _output_directory_lock(output_dir: Path) -> Iterator[None]:
                 f"Output directory is already locked by another batch: {output_dir}"
             ) from exc
         locked = True
-        handle.seek(0)
-        handle.truncate()
-        handle.write(f"pid\t{os.getpid()}\n")
-        handle.flush()
         yield
     finally:
         if locked:

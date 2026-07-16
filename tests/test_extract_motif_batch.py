@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from extract_motif_batch import _output_directory_lock
+from extract_motif_batch import _atomic_text_writer, _output_directory_lock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +24,25 @@ class ExtractMotifBatchTests(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "already locked"):
                     with _output_directory_lock(output_dir):
                         self.fail("a second batch acquired the same output lock")
+
+    def test_output_writers_do_not_follow_precreated_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_dir = Path(tmpdir)
+            target = output_dir / "target.txt"
+            target.write_text("do not modify", encoding="utf-8")
+            lock_path = output_dir / ".cfdna_motif_batch.lock"
+            lock_path.symlink_to(target)
+            with self.assertRaises(OSError):
+                with _output_directory_lock(output_dir):
+                    self.fail("a symlink was accepted as the output lock")
+            self.assertEqual(target.read_text(encoding="utf-8"), "do not modify")
+
+            lock_path.unlink()
+            predictable = output_dir / f".result.tsv.{os.getpid()}.tmp"
+            predictable.symlink_to(target)
+            with _atomic_text_writer(output_dir / "result.tsv") as handle:
+                handle.write("new result")
+            self.assertEqual(target.read_text(encoding="utf-8"), "do not modify")
 
     def test_cli_reads_two_column_tsv_and_writes_sample_features(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

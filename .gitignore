@@ -27,3 +27,4 @@ motif.*mer.frequency_matrix.tsv
 motif.*mer.count_matrix.tsv
 motif.*mer.batch_summary.tsv
 .cfdna_motif_batch.lock
+real_test_output/

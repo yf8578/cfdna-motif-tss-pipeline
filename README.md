@@ -16,9 +16,7 @@
 - `make_bam_list.py`: 从 BAM 目录生成 `bam_list.tsv`
 - `merge_existing_freqs.py`: 不重跑 BAM，只把已有 `freq.tsv` 合并成矩阵
 - `run_end_motif.sh`: 可直接改路径复用的运行模板
-- `compare_soft_logic.py`: 对照软著逻辑和 Python 逻辑
 - `tss_coverage.py`: 单端 read 的 TSS 覆盖曲线和中心区分数
-- `soft_logic_biostrings_compare.R`: 软著 `Biostrings` 逻辑复现
 - `requirements.txt`: Python 依赖
 
 ## 分析对象
@@ -136,14 +134,14 @@ python end_motif_batch.py \
 `--tss-bed` 支持：
 
 - 标准 BED6：`chrom start end name score strand`
-- 泳洁旧流程的 BED7：第 4 列为 `strand`，最后一列为基因/TSS 名称
+- 扩展 BED7：第 4 列为 `strand`，最后一列为基因/TSS 名称
 - BED3：按正链处理并自动生成名称
 
 一碱基区间直接作为 TSS；已经扩展成 2001 bp 的旧版 TSS BED 会取区间中点。
-脚本自动兼容 `chr1` 与 `1` 两类染色体命名。TSS 覆盖定义与泳洁流程一致：
-统计过滤后单端 read 的实际比对跨度，不推断未知的 fragment 另一端。
+脚本自动兼容 `chr1` 与 `1` 两类染色体命名。TSS coverage 统计过滤后
+单端 read 的实际比对跨度，不推断未知的 fragment 另一端。
 
-推荐参数如果你想和软著逻辑保持一致：
+推荐生产参数：
 
 ```bash
 python end_motif_batch.py \
@@ -219,7 +217,7 @@ AAAT	567	0.00567
 启用 `--tss-bed` 时，每个样本还会输出：
 
 - `<sample>.tss.profile.tsv`：相对 TSS 位置、覆盖总和、每 TSS 平均覆盖和 CPM
-- `<sample>.tss.scores.tsv`：各基因/TSS 中心区覆盖及旧流程兼容的百万分数
+- `<sample>.tss.scores.tsv`：各基因/TSS 中心区覆盖及百万归一化分数
 - `<sample>.tss.summary.tsv`：有效 TSS 数、过滤后 read 数、中心/背景覆盖比等
 
 负链 TSS 会翻转方向，因此 profile 中的负坐标始终表示转录上游，正坐标表示转录下游。

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cfdna-features"
+version = "0.2.0"
+description = "Feature extraction for 35 bp single-end cfDNA/NIPT BAM files"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "pysam>=0.22",
+]
+
+[project.optional-dependencies]
+fast-fasta = ["pyfastx>=2.1"]
+
+[project.scripts]
+cfdna-motif-batch = "extract_motif_batch:main"
+
+[tool.setuptools]
+py-modules = ["extract_motif_batch"]
+
+[tool.setuptools.packages.find]
+include = ["cfdna_features*"]

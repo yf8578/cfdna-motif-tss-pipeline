@@ -2,6 +2,10 @@ __pycache__/
 *.py[cod]
 *.fxi
 .DS_Store
+.venv/
+build/
+dist/
+*.egg-info/
 
 # Local sample manifests can contain patient/sample identifiers and absolute paths.
 generated_*.tsv
@@ -17,3 +21,10 @@ testbam*.tsv
 run_summary.tsv
 freq_manifest.tsv
 motif.merge.tsv
+*.motif.*mer.tsv
+*.motif.*mer.summary.tsv
+motif.*mer.frequency_matrix.tsv
+motif.*mer.count_matrix.tsv
+motif.*mer.batch_summary.tsv
+.cfdna_motif_batch.lock
+real_test_output/
